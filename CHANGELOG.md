@@ -1,5 +1,10 @@
 # Abacus changelog
 
+## v0.10.6
+
+- Temperature: a phone whose infrared sensor is locked to the maker's app, or lists one that never reports, no longer sits on "Aim and wait" forever. After a few seconds it says exactly what is going on (and why) and offers to open the maker's thermometer app; the sensor list shows "Maker's app only" or "No reading"
+- Camera ruler: it no longer gives a reading when the phone is aimed almost level (it used to show absurd distances like 60 feet); it tells you to tilt down. The field of view is now read from the camera's own frames (zoom, crop and which lens are in use) instead of assumed, the picture is never cut at the edges, and the screen stays upright while this tool is open (turning the phone sideways used to scramble every point). A new row shows what it is using: the camera's view angle, how far below level you are aimed, and the phone height, with a hint when the angle is poor
+
 ## v0.10.5
 
 - Camera ruler: Make it exact. Measure anything whose real length you know, type that length, and Abacus corrects every later measurement (remove it any time). This fixes the common case where the phone height you typed was a little off

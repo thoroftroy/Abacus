@@ -326,39 +326,63 @@ private fun Ruler() {
 
 /** What the back camera sees, while this is on screen. Nothing is recorded. */
 @Composable
-private fun CameraPreview(modifier: Modifier) {
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+private fun CameraPreview(modifier: Modifier, onFov: ((Pair<Float, Float>) -> Unit)? = null) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val fovSink = rememberUpdatedState(onFov)
     AndroidView(factory = { ctx ->
-        val view = PreviewView(ctx); val future = ProcessCameraProvider.getInstance(ctx)
+        val view = PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }; val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
-            val provider = future.get(); val preview = Preview.Builder().setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_4_3).build().also { it.setSurfaceProvider(view.surfaceProvider) }
+            val builder = Preview.Builder().setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_4_3)
+            if (fovSink.value != null) {
+                // Read what the camera really uses (zoom, crop, which lens) from each frame's own metadata, so the field of view is not a guess.
+                val main = android.os.Handler(android.os.Looper.getMainLooper()); var last = 0L
+                androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setSessionCaptureCallback(object : android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: android.hardware.camera2.CameraCaptureSession, request: android.hardware.camera2.CaptureRequest, result: android.hardware.camera2.TotalCaptureResult) {
+                        val now = android.os.SystemClock.elapsedRealtime(); if (now - last < 700) return; last = now
+                        runCatching {
+                            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                            val phys = result.get(android.hardware.camera2.CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                            val ch = cm.getCameraCharacteristics(phys ?: session.device.id)
+                            val f = result.get(android.hardware.camera2.CaptureResult.LENS_FOCAL_LENGTH) ?: return
+                            fieldOfView(ch, f, result.get(android.hardware.camera2.CaptureResult.SCALER_CROP_REGION))?.let { r -> main.post { fovSink.value?.invoke(r) } }
+                        }.onFailure { android.util.Log.w("AbacusFov", "field of view failed", it) }
+                    }
+                })
+            }
+            val provider = future.get(); val preview = builder.build().also { it.setSurfaceProvider(view.surfaceProvider) }
             runCatching { provider.unbindAll(); provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview) }
         }, ContextCompat.getMainExecutor(ctx))
         view
     }, modifier, onRelease = { runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() } })
 }
 
+/** Half the field of view (as tangents: across the portrait width, up the portrait height) from a camera's specs, the lens' focal length and the crop in use. */
+private fun fieldOfView(ch: android.hardware.camera2.CameraCharacteristics, f: Float, crop: android.graphics.Rect?): Pair<Float, Float>? {
+    val size = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+    val act = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+    val pix = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+    if (f <= 0f) return null
+    // The physical size covers every pixel, but only the active part takes pictures, and zoom crops it further.
+    val kx = if (pix != null && pix.width > 0) act.width().toFloat() / pix.width else 1f
+    val ky = if (pix != null && pix.height > 0) act.height().toFloat() / pix.height else 1f
+    val c = crop?.takeIf { it.width() > 0 && it.height() > 0 } ?: android.graphics.Rect(0, 0, act.width(), act.height())
+    val visW = size.width * kx * min(1f, c.width().toFloat() / act.width())
+    val visH = size.height * ky * min(1f, c.height().toFloat() / act.height())
+    val lo = min(visW, visH); val hi = min(max(visW, visH), lo * 4f / 3f)   // the preview is a 4:3 picture
+    return (lo / 2f / f) to (hi / 2f / f)
+}
+
 /** Half the field of view of the back camera as tangents (across the portrait width, up the portrait height), from the camera's own specs. */
 private fun cameraHalfTangents(context: Context): Pair<Float, Float> {
-    val fallback = tan(Math.toRadians(33.0)).toFloat() to tan(Math.toRadians(43.0)).toFloat()
+    val fallback = tan(Math.toRadians(33.0)).toFloat() to (tan(Math.toRadians(33.0)) * 4.0 / 3.0).toFloat()
     return runCatching {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
         val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK } ?: return fallback
         val ch = cm.getCameraCharacteristics(id)
-        val size = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return fallback
         val f = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return fallback
-        // The sensor is landscape; held upright, its short side runs across the screen and its long side up it.
-        // Only the active part of the sensor takes pictures; the physical size covers every pixel.
-        val pix = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-        val act = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-        val kx = if (pix != null && act != null && pix.width > 0) act.width().toFloat() / pix.width else 1f
-        val ky = if (pix != null && act != null && pix.height > 0) act.height().toFloat() / pix.height else 1f
-        val longSide = size.width * kx; val shortSide = size.height * ky
-        val lo = min(longSide, shortSide); val hi = max(longSide, shortSide)
-        // The preview is a 4:3 picture, so across it the field of view is the 4:3 crop of the sensor.
-        val hiUsed = min(hi, lo * 4f / 3f)
-        (lo / 2f / f) to (hiUsed / 2f / f)
+        fieldOfView(ch, f, null) ?: fallback
     }.getOrDefault(fallback)
 }
 
@@ -377,7 +401,16 @@ private fun CameraRuler() {
     var calib by remember { mutableFloatStateOf(prefs(context).getFloat("camScale", 1f)) }
     var knownText by rememberSaveable { mutableStateOf("") }
     val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f } * calib
-    val (tanW, tanH) = remember { cameraHalfTangents(context) }
+    // Starts from the camera's specs, then follows what the live preview reports (zoom, crop, which lens).
+    var fov by remember { mutableStateOf(cameraHalfTangents(context)) }
+    val (tanW, tanH) = fov
+    // The sensor angles are in the phone's own upright frame, so the picture must stay upright too: turn the screen only after leaving this tool.
+    DisposableEffect(Unit) {
+        val act = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull()
+        val before = act?.requestedOrientation
+        act?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        onDispose { if (act != null && before != null) act.requestedOrientation = before }
+    }
     // The game rotation vector ignores the magnetometer, so points stay put on the floor instead of swimming near metal and wiring.
     val rotType = if (hasSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)) Sensor.TYPE_GAME_ROTATION_VECTOR else Sensor.TYPE_ROTATION_VECTOR
     val rot by rememberSensor(rotType, SensorManager.SENSOR_DELAY_GAME)
@@ -398,7 +431,8 @@ private fun CameraRuler() {
         val wx = matrix[0] * dx + matrix[1] * dy + matrix[2] * dz
         val wy = matrix[3] * dx + matrix[4] * dy + matrix[5] * dz
         val wz = matrix[6] * dx + matrix[7] * dy + matrix[8] * dz
-        if (wz > -.03f) return null
+        // Aimed closer than about 12 degrees below level, a tiny angle error becomes metres of distance, so it is not measured.
+        if (wz > -.2f) return null
         val t = eyeM / -wz
         return FloorPoint(wx * t, wy * t)
     }
@@ -415,7 +449,7 @@ private fun CameraRuler() {
     fun addPoint(u: Float, v: Float) {
         if (closed) return
         val hit = floorHit(u, v)
-        if (hit == null) { message = if (eyeM <= 0f) "Enter your phone's height below first." else "Aim lower, at the floor, to place a point."; return }
+        if (hit == null) { message = if (eyeM <= 0f) "Enter your phone's height below first." else "Too far to measure: tilt the phone down more, at the floor, to place a point."; return }
         message = null
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (mode == 2) { points.clear(); points.add(hit); return }
@@ -445,7 +479,7 @@ private fun CameraRuler() {
                     Spacer(Modifier.height(10.dp)); WButton("Allow camera", { ask.launch(Manifest.permission.CAMERA) }, kind = ButtonKind.Primary)
                 }
             } else {
-                CameraPreview(Modifier.fillMaxSize())
+                CameraPreview(Modifier.fillMaxSize(), onFov = { fov = it })
                 Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
                     detectTapGestures { o -> tapAdd.value(o.x / size.width * 2f - 1f, 1f - o.y / size.height * 2f) }
                 }) {
@@ -484,7 +518,7 @@ private fun CameraRuler() {
                     drawLine(Color.White, Offset(c.x - r * 2.2f, c.y), Offset(c.x - r * 1.2f, c.y), 4f); drawLine(Color.White, Offset(c.x + r * 1.2f, c.y), Offset(c.x + r * 2.2f, c.y), 4f)
                     drawLine(Color.White, Offset(c.x, c.y - r * 2.2f), Offset(c.x, c.y - r * 1.2f), 4f); drawLine(Color.White, Offset(c.x, c.y + r * 1.2f), Offset(c.x, c.y + r * 2.2f), 4f)
                     // How far the crosshair is from you along the floor.
-                    if (live != null) label(fmt(hypot(live.east, live.north)) + " away", Offset(c.x, c.y + r * 4.5f))
+                    if (live != null) label(fmt(hypot(live.east, live.north)) + " away", Offset(c.x, c.y + r * 4.5f)) else if (haveRot && eyeM > 0f) label("Tilt the phone down to the floor", Offset(c.x, c.y + r * 4.5f))
                 }
                 val guide = when {
                     !haveRot -> "This phone has no motion sensor for measuring."
@@ -540,6 +574,10 @@ private fun CameraRuler() {
             PanelDivider(16.dp)
             ListRow("Its height", trailing = { Text(topHeight?.let { fmt(it) } ?: if (base == null) "-" else "Measure the top", style = MaterialTheme.typography.titleMedium, color = if (topHeight != null) p.accent else p.secondaryText) })
         }
+        PanelDivider(16.dp)
+        val look = Math.toDegrees(asin(matrix[8].coerceIn(-1f, 1f).toDouble())).toFloat()
+        ListRow("What it is using", subtitle = "Sees %.0f° × %.0f° · aimed %.0f° %s · phone at %s".format(Math.toDegrees(atan(tanW.toDouble())).toFloat() * 2f, Math.toDegrees(atan(tanH.toDouble())).toFloat() * 2f, abs(look), if (look >= 0) "below level" else "above level", fmt(eyeM)),
+            trailing = { Text(if (look in 20f..75f) "Good angle" else "Aim lower", color = if (look in 20f..75f) p.secondaryText else Color(0xFFD9822B)) })
         PanelDivider(16.dp)
         val steady = shaky.size > 4 && (shaky.max() - shaky.min()) > .25f
         ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "About 3 to 5 percent when the height is right", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
@@ -617,6 +655,12 @@ private fun heatSensors(sm: SensorManager): List<Sensor> = sm.getSensorList(Sens
     s.type == Sensor.TYPE_AMBIENT_TEMPERATURE || ("temp" in n || "therm" in n || "infrared" in n) && "compensat" !in n && "uncal" !in n
 }.distinctBy { it.name + it.type }
 
+/** True when Android keeps this sensor for the maker's own app (it needs a permission that only that app can hold). */
+private fun sensorLocked(context: Context, s: Sensor): Boolean {
+    val perm = runCatching { Sensor::class.java.getMethod("getRequiredPermission").invoke(s) as? String }.getOrNull()   // not in the public API; when unreadable the 6 second timeout covers it
+    return !perm.isNullOrEmpty() && ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+}
+
 private fun heatSensorLabel(s: Sensor): String {
     val n = (s.name + " " + s.stringType).lowercase()
     return when {
@@ -667,7 +711,7 @@ private fun Temperature() {
             override fun onSensorChanged(e: SensorEvent) { e.values.firstOrNull()?.takeIf { it in -60f..300f }?.let { readings[e.sensor.name] = it } }
             override fun onAccuracyChanged(sensor: Sensor, a: Int) {}
         }
-        sensors.forEach { runCatching { sm.registerListener(l, it, SensorManager.SENSOR_DELAY_NORMAL) } }
+        sensors.filter { !sensorLocked(context, it) }.forEach { runCatching { sm.registerListener(l, it, SensorManager.SENSOR_DELAY_NORMAL) } }
         onDispose { sm.unregisterListener(l) }
     }
     val humidityRaw by rememberSensor(Sensor.TYPE_RELATIVE_HUMIDITY, SensorManager.SENSOR_DELAY_NORMAL)
@@ -710,12 +754,12 @@ private fun Temperature() {
     // Some phones list heat sensors that never report to apps: stop waiting for them after a few seconds and say so.
     var gaveUp by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(6000); gaveUp = true }
-    val waiting = sensors.isNotEmpty() && readings.isEmpty() && !gaveUp
+    val waiting = sensors.any { !sensorLocked(context, it) } && readings.isEmpty() && !gaveUp
     val searching = waiting || (outsideOn && located && outside == null && outsideStatus?.startsWith("Finding") == true)
     val history = rememberHistory(main, 90)
     Segmented(listOf("°C", "°F"), if (fahrenheit) 1 else 0, Modifier.fillMaxWidth()) { fahrenheit = it == 1; prefs(context).edit().putBoolean("fahrenheit", fahrenheit).apply() }
     val infrared = sensors.firstOrNull { heatSensorLabel(it).startsWith("Infrared") }
-    PointThermometer(infrared, infrared?.let { readings[it.name] }, ::t)
+    PointThermometer(infrared, infrared?.let { readings[it.name] }, infrared?.let { sensorLocked(context, it) } ?: false, gaveUp, ::t)
     Panel {
         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // A thermometer drawing whose red column follows the reading (from -10 to 50 °C).
@@ -760,7 +804,7 @@ private fun Temperature() {
         if (sensors.isEmpty()) ListRow("No heat sensors shared with apps", subtitle = "Only the battery's temperature is available")
         sensors.forEachIndexed { i, s ->
             if (i > 0) PanelDivider(16.dp)
-            ListRow(heatSensorLabel(s), subtitle = s.name + " · " + s.vendor, trailing = { Text(readings[s.name]?.let { t(it) } ?: if (gaveUp) "No reading" else "waiting", color = if (readings[s.name] != null) p.text else p.secondaryText) })
+            ListRow(heatSensorLabel(s), subtitle = s.name + " · " + s.vendor, trailing = { Text(readings[s.name]?.let { t(it) } ?: if (sensorLocked(context, s)) "Maker's app only" else if (gaveUp) "No reading" else "waiting", color = if (readings[s.name] != null) p.text else p.secondaryText) })
         }
         if (sensors.isNotEmpty()) PanelDivider(16.dp)
         ListRow("Battery", trailing = { Text(battery?.let { t(it) } ?: "-", color = p.text) })
@@ -777,10 +821,12 @@ private fun Temperature() {
  * reads that spot. A normal camera can't see heat, so without such a sensor this explains that instead of showing a made-up number.
  */
 @Composable
-private fun PointThermometer(sensor: Sensor?, reading: Float?, t: (Float) -> String) {
+private fun PointThermometer(sensor: Sensor?, reading: Float?, locked: Boolean, gaveUp: Boolean, t: (Float) -> String) {
     val p = wonderPalette()
     val context = LocalContext.current
-    if (sensor == null) {
+    // A sensor that is locked to the maker's app, or that never reports, gets the same honest explanation as having none (never an endless "aim and wait").
+    val silent = sensor != null && reading == null && (locked || gaveUp)
+    if (sensor == null || silent) {
         // Some phones (Pixel Pro models) have an infrared thermometer that only the maker's own app may read: offer to open that app.
         val pm = context.packageManager
         val maker = remember {
@@ -791,10 +837,10 @@ private fun PointThermometer(sensor: Sensor?, reading: Float?, t: (Float) -> Str
         }
         if (maker != null) {
             Panel(title = "Point at something") {
-                ListRow("Open ${maker.loadLabel(pm)}", subtitle = "This phone has an infrared thermometer, but Android only lets the maker's own app read it, so Abacus can't show it here. This opens that app", icon = WonderIcons.Thermostat,
+                ListRow("Open ${maker.loadLabel(pm)}", subtitle = "This phone has an infrared thermometer, but ${if (silent) "it gives Abacus no readings (Android keeps it for the maker's own app)" else "Android only lets the maker's own app read it"}, so Abacus can't show it here. This opens that app", icon = WonderIcons.Thermostat,
                     onClick = { runCatching { context.startActivity(pm.getLaunchIntentForPackage(maker.activityInfo.packageName)) } })
             }
-        } else Hint("Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
+        } else Hint(if (silent) "This phone lists an infrared heat sensor (${sensor!!.name}) but it gives apps no readings, and no thermometer app was found to open instead." else "Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
         return
     }
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
