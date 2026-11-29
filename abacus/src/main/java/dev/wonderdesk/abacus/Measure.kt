@@ -248,7 +248,8 @@ private fun Level() {
                         drawCircle(if (level) good else Color.Black.copy(.3f), r * .15f, b, style = Stroke(3f))
                     }
                     BigValue(if (level) "Level" else "%.1f°".format(off), "Side to side %.1f°  ·  End to end %.1f°".format(abs(tipX), abs(tipY)), if (level) good else null)
-                    Hint("Lay the phone on the surface. The bubble floats to the high side.")
+                    if (slope > 60f) { Hint("The phone is standing up, so this flat bubble can't read it. Lay it down on the surface, or measure an edge instead."); WButton("Measure an edge instead", { mode = 1 }, kind = ButtonKind.Secondary) }
+                    else Hint("Lay the phone on the surface. The bubble floats to the high side.")
                 }
                 1 -> {
                     Canvas(Modifier.fillMaxWidth().height(90.dp)) {
@@ -261,7 +262,8 @@ private fun Level() {
                         drawRoundRect(if (level) good else Color.Black.copy(.3f), Offset(bx - h * .4f, h * .28f), Size(h * .8f, h * .44f), CornerRadius(h * .22f), style = Stroke(3f))
                     }
                     BigValue(if (level) "Level" else "%.1f°".format(abs(edge)), if (level) "Straight" else if (edge > 0) "Lower the right end" else "Lower the left end", if (level) good else null)
-                    Hint("Stand the phone on its long or short edge against a shelf, picture frame or wall.")
+                    if (slope < 30f) { Hint("The phone is lying flat, so an edge can't be read. Stand it on its long or short edge against a shelf, picture frame or wall, or measure the surface instead."); WButton("Measure a surface instead", { mode = 0 }, kind = ButtonKind.Secondary) }
+                    else Hint("Stand the phone on its long or short edge against a shelf, picture frame or wall.")
                 }
                 else -> {
                     val grade = tan(Math.toRadians(slope.toDouble())).let { if (it.isFinite()) it * 100 else 0.0 }

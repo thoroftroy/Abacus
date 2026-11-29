@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.10.4
+
+- Level now notices how the phone is held: standing up in Surface mode (which would read a meaningless 85°) it says so and offers Edge, and lying flat in Edge mode it offers Surface
+
 ## v0.10.3
 
 - Temperature on phones with an infrared thermometer (Pixel Pro models): Android only lets the maker's own Thermometer app read that sensor, so Abacus now offers a button that opens it, and asks for the sensor in case your phone ever allows it (the point-at-something view then appears by itself)
