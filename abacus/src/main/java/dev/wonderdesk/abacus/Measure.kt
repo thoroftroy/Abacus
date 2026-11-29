@@ -330,7 +330,7 @@ private fun CameraPreview(modifier: Modifier) {
     AndroidView(factory = { ctx ->
         val view = PreviewView(ctx); val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
-            val provider = future.get(); val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
+            val provider = future.get(); val preview = Preview.Builder().setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_4_3).build().also { it.setSurfaceProvider(view.surfaceProvider) }
             runCatching { provider.unbindAll(); provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview) }
         }, ContextCompat.getMainExecutor(ctx))
         view
@@ -347,7 +347,16 @@ private fun cameraHalfTangents(context: Context): Pair<Float, Float> {
         val size = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return fallback
         val f = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return fallback
         // The sensor is landscape; held upright, its short side runs across the screen and its long side up it.
-        (min(size.width, size.height) / 2f / f) to (max(size.width, size.height) / 2f / f)
+        // Only the active part of the sensor takes pictures; the physical size covers every pixel.
+        val pix = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val act = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val kx = if (pix != null && act != null && pix.width > 0) act.width().toFloat() / pix.width else 1f
+        val ky = if (pix != null && act != null && pix.height > 0) act.height().toFloat() / pix.height else 1f
+        val longSide = size.width * kx; val shortSide = size.height * ky
+        val lo = min(longSide, shortSide); val hi = max(longSide, shortSide)
+        // The preview is a 4:3 picture, so across it the field of view is the 4:3 crop of the sensor.
+        val hiUsed = min(hi, lo * 4f / 3f)
+        (lo / 2f / f) to (hiUsed / 2f / f)
     }.getOrDefault(fallback)
 }
 
@@ -364,7 +373,9 @@ private fun CameraRuler() {
     var heightText by rememberSaveable { mutableStateOf(prefs(context).getString("eye", null) ?: if (metric) "150" else "59") }
     val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f }
     val (tanW, tanH) = remember { cameraHalfTangents(context) }
-    val rot by rememberSensor(Sensor.TYPE_ROTATION_VECTOR, SensorManager.SENSOR_DELAY_GAME)
+    // The game rotation vector ignores the magnetometer, so points stay put on the floor instead of swimming near metal and wiring.
+    val rotType = if (hasSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)) Sensor.TYPE_GAME_ROTATION_VECTOR else Sensor.TYPE_ROTATION_VECTOR
+    val rot by rememberSensor(rotType, SensorManager.SENSOR_DELAY_GAME)
     val matrix = FloatArray(9).also { m -> rot?.let { SensorManager.getRotationMatrixFromVector(m, it.values) } }
     val haveRot = rot != null
     var mode by rememberSaveable { mutableIntStateOf(0) }   // 0 = floor shapes (lengths, perimeter, area), 1 = height of something
@@ -411,6 +422,8 @@ private fun CameraRuler() {
         if (points.size > 2 && dist(hit, points.first()) < .08f) { closed = true; return }
         points.add(hit)
     }
+    // A tap must use the newest sensor reading, not the one from when the gesture handler started.
+    val tapAdd = rememberUpdatedState<(Float, Float) -> Unit>({ u, v -> addPoint(u, v) })
     val total = points.zipWithNext { a, b -> dist(a, b) }.sum()
     val perimeter = if (closed && points.size > 2) total + dist(points.last(), points.first()) else null
     val area = if (closed && points.size > 2) abs(points.indices.sumOf { i -> val a = points[i]; val b = points[(i + 1) % points.size]; (a.east.toDouble() * b.north - b.east.toDouble() * a.north) }).toFloat() / 2f else null
@@ -428,8 +441,8 @@ private fun CameraRuler() {
                 }
             } else {
                 CameraPreview(Modifier.fillMaxSize())
-                Canvas(Modifier.fillMaxSize().pointerInput(mode, closed, eyeM, haveRot) {
-                    detectTapGestures { o -> addPoint(o.x / size.width * 2f - 1f, 1f - o.y / size.height * 2f) }
+                Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
+                    detectTapGestures { o -> tapAdd.value(o.x / size.width * 2f - 1f, 1f - o.y / size.height * 2f) }
                 }) {
                     val w = size.width; val h = size.height
                     fun scr(o: Offset) = Offset((o.x + 1f) / 2f * w, (1f - o.y) / 2f * h)
@@ -678,7 +691,11 @@ private fun Temperature() {
         outside != null -> outside!!.temp to "Outside, where you are"
         else -> battery to "Phone temperature (battery)"
     }
-    val waiting = sensors.isNotEmpty() && readings.isEmpty()
+    // Some phones list heat sensors that never report to apps: stop waiting for them after a few seconds and say so.
+    var gaveUp by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(6000); gaveUp = true }
+    val waiting = sensors.isNotEmpty() && readings.isEmpty() && !gaveUp
+    val searching = waiting || (outsideOn && located && outside == null && outsideStatus?.startsWith("Finding") == true)
     val history = rememberHistory(main, 90)
     Segmented(listOf("°C", "°F"), if (fahrenheit) 1 else 0, Modifier.fillMaxWidth()) { fahrenheit = it == 1; prefs(context).edit().putBoolean("fahrenheit", fahrenheit).apply() }
     val infrared = sensors.firstOrNull { heatSensorLabel(it).startsWith("Infrared") }
@@ -703,9 +720,11 @@ private fun Temperature() {
                 }
             }
             Trace(history)
-            if (waiting) Text("Waiting for the phone's thermometer: it only reports when the temperature changes. Meanwhile this is " + (if (outside != null) "the air outside." else "the phone's own temperature."),
-                style = MaterialTheme.typography.bodySmall, color = p.secondaryText, textAlign = TextAlign.Center)
-            else if (air == null && other == null) Text("This phone doesn't share a thermometer with apps, so Abacus shows the air outside where you are (turn it on below), or the phone's own temperature.",
+            if (searching) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(if (waiting) "Listening to the phone's thermometers (up to 6 seconds)…" else outsideStatus ?: "Looking up the weather…", style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
+            }
+            if (air == null && other == null && !waiting) Text("This phone's heat sensors don't report to apps, so the number above is " + (if (mainLabel.startsWith("Outside")) "the air outside where you are." else "the phone's own battery temperature, not the room. Turn on Outside below for the air temperature around you."),
                 style = MaterialTheme.typography.bodySmall, color = p.secondaryText, textAlign = TextAlign.Center)
         }
     }
@@ -725,7 +744,7 @@ private fun Temperature() {
         if (sensors.isEmpty()) ListRow("No heat sensors shared with apps", subtitle = "Only the battery's temperature is available")
         sensors.forEachIndexed { i, s ->
             if (i > 0) PanelDivider(16.dp)
-            ListRow(heatSensorLabel(s), subtitle = s.name + " · " + s.vendor, trailing = { Text(readings[s.name]?.let { t(it) } ?: "waiting", color = p.text) })
+            ListRow(heatSensorLabel(s), subtitle = s.name + " · " + s.vendor, trailing = { Text(readings[s.name]?.let { t(it) } ?: if (gaveUp) "No reading" else "waiting", color = if (readings[s.name] != null) p.text else p.secondaryText) })
         }
         if (sensors.isNotEmpty()) PanelDivider(16.dp)
         ListRow("Battery", trailing = { Text(battery?.let { t(it) } ?: "-", color = p.text) })

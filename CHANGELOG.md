@@ -1,5 +1,12 @@
 # Abacus changelog
 
+## v0.10.2
+
+- Temperature no longer waits forever: it listens to the phone's thermometers for up to 6 seconds with a visible progress line, then says plainly which ones don't report and what the big number is (the air outside where you are, or the phone's own battery), with a spinner while the weather is looked up
+- Camera ruler: the field of view now follows the part of the sensor that really takes the picture and the preview is fixed at 4:3, so a tapped spot and its measured spot agree
+- Camera ruler: tapping the picture to add a point used an out-of-date phone angle, so points landed in the wrong place (the Add point button was fine); taps now use the live angle
+- Camera ruler: it now follows the phone's motion sensors without the compass, so points stay put on the floor instead of drifting near metal, wiring and speakers
+
 ## v0.10.1
 
 - Temperature no longer opens with a long note about what the phone can't do: one quiet line, with the readings in view
