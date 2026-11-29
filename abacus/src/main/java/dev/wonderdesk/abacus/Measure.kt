@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -336,27 +337,87 @@ private fun CameraPreview(modifier: Modifier) {
     }, modifier, onRelease = { runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() } })
 }
 
+/** Half the field of view of the back camera as tangents (across the portrait width, up the portrait height), from the camera's own specs. */
+private fun cameraHalfTangents(context: Context): Pair<Float, Float> {
+    val fallback = tan(Math.toRadians(33.0)).toFloat() to tan(Math.toRadians(43.0)).toFloat()
+    return runCatching {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK } ?: return fallback
+        val ch = cm.getCameraCharacteristics(id)
+        val size = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return fallback
+        val f = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return fallback
+        // The sensor is landscape; held upright, its short side runs across the screen and its long side up it.
+        (min(size.width, size.height) / 2f / f) to (max(size.width, size.height) / 2f / f)
+    }.getOrDefault(fallback)
+}
+
+private class FloorPoint(val east: Float, val north: Float)
+
 @Composable
 private fun CameraRuler() {
     val p = wonderPalette()
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     val metric = !java.util.Locale.getDefault().country.let { it == "US" || it == "LR" || it == "MM" }
     var heightText by rememberSaveable { mutableStateOf(prefs(context).getString("eye", null) ?: if (metric) "150" else "59") }
     val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f }
-    var distance by rememberSaveable { mutableStateOf<Float?>(null) }
-    var objHeight by rememberSaveable { mutableStateOf<Float?>(null) }
-    val g = rememberGravity()
-    // The back camera looks along the phone's -Z axis; the angle between that and straight down is how far the camera is raised.
-    val fromDown = g?.let { val n = sqrt(it[0] * it[0] + it[1] * it[1] + it[2] * it[2]).coerceAtLeast(.1f); Math.toDegrees(acos((it[2] / n).coerceIn(-1f, 1f).toDouble())).toFloat() }
-    // A mark uses the middle reading of the last 0.6 seconds, so a shaky hand or a tap on the button doesn't throw it off.
-    val recent = remember { java.util.ArrayDeque<Pair<Long, Float>>() }
-    SideEffect { fromDown?.let { v -> val now = System.currentTimeMillis(); recent.addLast(now to v); while (recent.isNotEmpty() && now - recent.first.first > 600) recent.removeFirst() } }
-    fun steady(): Float? = if (recent.isEmpty()) fromDown else recent.map { it.second }.sorted()[recent.size / 2]
-    val shaky = recent.size > 3 && recent.maxOf { it.second } - recent.minOf { it.second } > 1.5f
-    fun len(m: Float) = if (metric) (if (m < 10f) "%.2f m".format(m) else "%.1f m".format(m)) else { val inch = m / .0254f; "%d ft %d in".format((inch / 12).toInt(), (inch % 12).roundToInt()) }
+    val (tanW, tanH) = remember { cameraHalfTangents(context) }
+    val rot by rememberSensor(Sensor.TYPE_ROTATION_VECTOR, SensorManager.SENSOR_DELAY_GAME)
+    val matrix = FloatArray(9).also { m -> rot?.let { SensorManager.getRotationMatrixFromVector(m, it.values) } }
+    val haveRot = rot != null
+    var mode by rememberSaveable { mutableIntStateOf(0) }   // 0 = floor shapes (lengths, perimeter, area), 1 = height of something
+    val points = remember { mutableStateListOf<FloorPoint>() }
+    var closed by remember { mutableStateOf(false) }
+    var topHeight by remember { mutableStateOf<Float?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    fun fmt(m: Float) = if (metric) (if (m < 1f) "%.0f cm".format(m * 100) else if (m < 10f) "%.2f m".format(m) else "%.1f m".format(m)) else { val inch = m / .0254f; if (inch < 12f) "%.1f in".format(inch) else "%d ft %d in".format((inch / 12).toInt(), (inch % 12).roundToInt()) }
+    fun fmtArea(a: Float) = if (metric) "%.2f m²".format(a) else "%.1f ft²".format(a * 10.7639f)
 
+    /** Where the ray through screen position (u, v) in [-1, 1] (right, up) meets the floor, or null when it points above it. */
+    fun floorHit(u: Float, v: Float): FloorPoint? {
+        if (!haveRot || eyeM <= 0f) return null
+        val dx = u * tanW; val dy = v * tanH; val dz = -1f
+        val wx = matrix[0] * dx + matrix[1] * dy + matrix[2] * dz
+        val wy = matrix[3] * dx + matrix[4] * dy + matrix[5] * dz
+        val wz = matrix[6] * dx + matrix[7] * dy + matrix[8] * dz
+        if (wz > -.03f) return null
+        val t = eyeM / -wz
+        return FloorPoint(wx * t, wy * t)
+    }
+    /** Where a floor point shows on the screen (in [-1, 1]), or null when it is behind the camera. */
+    fun project(pt: FloorPoint, atHeight: Float = 0f): Offset? {
+        val wx = pt.east; val wy = pt.north; val wz = atHeight - eyeM
+        val px = matrix[0] * wx + matrix[3] * wy + matrix[6] * wz
+        val py = matrix[1] * wx + matrix[4] * wy + matrix[7] * wz
+        val pz = matrix[2] * wx + matrix[5] * wy + matrix[8] * wz
+        if (pz > -.05f) return null
+        return Offset(px / -pz / tanW, py / -pz / tanH)
+    }
+    fun dist(a: FloorPoint, b: FloorPoint) = hypot(a.east - b.east, a.north - b.north)
+    fun addPoint(u: Float, v: Float) {
+        if (closed) return
+        val hit = floorHit(u, v)
+        if (hit == null) { message = if (eyeM <= 0f) "Enter your phone's height below first." else "Aim lower, at the floor, to place a point."; return }
+        message = null
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (mode == 1) {
+            // Height mode: the first point is where the object meets the floor, the second aims at its top.
+            if (points.isEmpty() || points.size >= 2) { points.clear(); topHeight = null; points.add(hit) }
+            return
+        }
+        if (points.size > 2 && dist(hit, points.first()) < .08f) { closed = true; return }
+        points.add(hit)
+    }
+    val total = points.zipWithNext { a, b -> dist(a, b) }.sum()
+    val perimeter = if (closed && points.size > 2) total + dist(points.last(), points.first()) else null
+    val area = if (closed && points.size > 2) abs(points.indices.sumOf { i -> val a = points[i]; val b = points[(i + 1) % points.size]; (a.east.toDouble() * b.north - b.east.toDouble() * a.north) }).toFloat() / 2f else null
+    val live = floorHit(0f, 0f)
+    val shaky = remember { java.util.ArrayDeque<Float>() }
+    SideEffect { live?.let { shaky.addLast(it.east + it.north); while (shaky.size > 12) shaky.removeFirst() } }
+
+    Segmented(listOf("Lengths and shapes", "Height of something"), mode, Modifier.fillMaxWidth()) { mode = it; points.clear(); closed = false; topHeight = null; message = null }
     Panel {
         Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(14.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
             if (!granted) {
@@ -366,40 +427,101 @@ private fun CameraRuler() {
                 }
             } else {
                 CameraPreview(Modifier.fillMaxSize())
-                // Crosshair
-                Canvas(Modifier.fillMaxSize()) {
-                    val c = center; val r = size.minDimension * .07f
+                Canvas(Modifier.fillMaxSize().pointerInput(mode, closed, eyeM, haveRot) {
+                    detectTapGestures { o -> addPoint(o.x / size.width * 2f - 1f, 1f - o.y / size.height * 2f) }
+                }) {
+                    val w = size.width; val h = size.height
+                    fun scr(o: Offset) = Offset((o.x + 1f) / 2f * w, (1f - o.y) / 2f * h)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textAlign = android.graphics.Paint.Align.CENTER; textSize = 15.sp.toPx(); typeface = android.graphics.Typeface.DEFAULT_BOLD }
+                    fun label(text: String, at: Offset) {
+                        val tw = paint.measureText(text)
+                        drawRoundRect(Color(0xB0000000), Offset(at.x - tw / 2 - 8f, at.y - paint.textSize), Size(tw + 16f, paint.textSize * 1.5f), CornerRadius(10f))
+                        paint.color = android.graphics.Color.WHITE; drawContext.canvas.nativeCanvas.drawText(text, at.x, at.y + paint.textSize * .2f, paint)
+                    }
+                    val accent = Color(0xFF4FD1FF)
+                    val screenPts = points.map { project(it)?.let(::scr) }
+                    val liveS = live?.let { project(it)?.let(::scr) }
+                    // The finished segments, each with its length.
+                    for (i in 0 until points.size - 1) {
+                        val a = screenPts[i]; val b = screenPts[i + 1]
+                        if (a != null && b != null) { drawLine(Color.Black.copy(.5f), a, b, 9f, StrokeCap.Round); drawLine(accent, a, b, 5f, StrokeCap.Round); if (mode == 0) label(fmt(dist(points[i], points[i + 1])), Offset((a.x + b.x) / 2, (a.y + b.y) / 2 - 20f)) }
+                    }
+                    // The line that follows the crosshair from the last point, so you see where the next one will fall.
+                    val last = screenPts.lastOrNull()
+                    if (!closed && last != null && liveS != null && live != null && (mode == 0 || points.size == 1)) {
+                        drawLine(Color.White.copy(.9f), last, liveS, 4f, StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(18f, 12f)))
+                        if (mode == 0) label(fmt(dist(points.last(), live)), Offset((last.x + liveS.x) / 2, (last.y + liveS.y) / 2 - 20f))
+                    }
+                    if (closed && points.size > 2) {
+                        val a = screenPts.last(); val b = screenPts.first()
+                        if (a != null && b != null) { drawLine(Color.Black.copy(.5f), a, b, 9f, StrokeCap.Round); drawLine(accent, a, b, 5f, StrokeCap.Round); label(fmt(dist(points.last(), points.first())), Offset((a.x + b.x) / 2, (a.y + b.y) / 2 - 20f)) }
+                        val vis = screenPts.filterNotNull()
+                        if (vis.size == points.size) drawPath(Path().apply { moveTo(vis[0].x, vis[0].y); vis.drop(1).forEach { lineTo(it.x, it.y) }; close() }, accent.copy(.22f))
+                    }
+                    screenPts.forEachIndexed { i, s -> if (s != null) { drawCircle(Color.White, 15f, s); drawCircle(if (i == 0) Color(0xFFE5483C) else accent, 10f, s) } }
+                    // Crosshair
+                    val c = Offset(w / 2, h / 2); val r = size.minDimension * .05f
                     drawCircle(Color.White, r, c, style = Stroke(4f)); drawCircle(Color(0xFFE5483C), 6f, c)
                     drawLine(Color.White, Offset(c.x - r * 2.2f, c.y), Offset(c.x - r * 1.2f, c.y), 4f); drawLine(Color.White, Offset(c.x + r * 1.2f, c.y), Offset(c.x + r * 2.2f, c.y), 4f)
                     drawLine(Color.White, Offset(c.x, c.y - r * 2.2f), Offset(c.x, c.y - r * 1.2f), 4f); drawLine(Color.White, Offset(c.x, c.y + r * 1.2f), Offset(c.x, c.y + r * 2.2f), 4f)
+                    // How far the crosshair is from you along the floor.
+                    if (live != null) label(fmt(hypot(live.east, live.north)) + " away", Offset(c.x, c.y + r * 4.5f))
                 }
-                Text(if (distance == null) "1. Aim the dot where the object meets the floor" else "2. Aim the dot at the top of the object",
-                    Modifier.align(Alignment.TopCenter).padding(10.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x99000000)).padding(horizontal = 10.dp, vertical = 6.dp), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                val guide = when {
+                    !haveRot -> "This phone has no motion sensor for measuring."
+                    mode == 1 && points.isEmpty() -> "1. Aim at the spot where the object meets the floor, then tap Add point"
+                    mode == 1 && topHeight == null -> "2. Aim the cross at the top of the object, then tap Measure the top"
+                    mode == 1 -> "Done. Tap Start again to measure another."
+                    points.isEmpty() -> "Aim at a spot on the floor, then tap Add point (or tap the picture)"
+                    closed -> "Shape closed: see the area below"
+                    else -> "Keep adding points. Tap the first point's spot again, or Close the shape, for area"
+                }
+                Text(message ?: guide, Modifier.align(Alignment.TopCenter).padding(10.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x99000000)).padding(horizontal = 10.dp, vertical = 6.dp), color = Color.White, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
             }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        WButton("Mark the bottom", {
-            val a = steady() ?: return@WButton
-            if (a < 88f && eyeM > 0f) { distance = eyeM * tan(Math.toRadians(a.toDouble())).toFloat(); objHeight = null }
-        }, Modifier.weight(1f), kind = if (distance == null) ButtonKind.Primary else ButtonKind.Secondary, enabled = granted && fromDown != null)
-        WButton("Mark the top", {
-            val a = steady() ?: return@WButton; val d = distance ?: return@WButton
-            objHeight = (eyeM + d * tan(Math.toRadians((a - 90f).toDouble())).toFloat()).coerceAtLeast(0f)
-        }, Modifier.weight(1f), kind = if (distance != null) ButtonKind.Primary else ButtonKind.Secondary, enabled = granted && distance != null)
+        if (mode == 0) {
+            WButton("Add point", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot && !closed)
+            WButton(if (closed) "Reopen" else "Close shape", { if (closed) closed = false else if (points.size > 2) closed = true }, Modifier.weight(1f), kind = ButtonKind.Secondary, enabled = closed || points.size > 2)
+        } else {
+            WButton("Add point", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = if (points.isEmpty()) ButtonKind.Primary else ButtonKind.Secondary, enabled = granted && haveRot)
+            WButton("Measure the top", {
+                val base = points.firstOrNull() ?: return@WButton
+                val wx = matrix[0] * 0 + matrix[1] * 0 + matrix[2] * -1f; val wy = matrix[3] * 0 + matrix[4] * 0 + matrix[5] * -1f; val wz = matrix[8] * -1f
+                val elev = atan2(wz, hypot(wx, wy))
+                topHeight = (eyeM + hypot(base.east, base.north) * tan(elev)).coerceAtLeast(0f)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }, Modifier.weight(1f), kind = if (points.isNotEmpty()) ButtonKind.Primary else ButtonKind.Secondary, enabled = granted && points.isNotEmpty())
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        WButton("Undo", { if (closed) closed = false else if (points.isNotEmpty()) points.removeAt(points.lastIndex); topHeight = null }, Modifier.weight(1f), kind = ButtonKind.Plain, enabled = points.isNotEmpty())
+        WButton("Start again", { points.clear(); closed = false; topHeight = null; message = null }, Modifier.weight(1f), kind = ButtonKind.Plain, enabled = points.isNotEmpty())
     }
     Panel(title = "Result") {
-        ListRow("Distance to it", trailing = { Text(distance?.let { len(it) } ?: "Mark the bottom", style = MaterialTheme.typography.titleMedium, color = if (distance != null) p.accent else p.secondaryText) })
+        if (mode == 0) {
+            ListRow("Points", trailing = { Text("${points.size}", style = MaterialTheme.typography.titleMedium, color = p.accent) })
+            PanelDivider(16.dp)
+            ListRow("Total length", subtitle = "Added up along the segments", trailing = { Text(if (points.size > 1) fmt(total) else "-", style = MaterialTheme.typography.titleMedium, color = if (points.size > 1) p.accent else p.secondaryText) })
+            PanelDivider(16.dp)
+            ListRow("Perimeter", subtitle = "When the shape is closed", trailing = { Text(perimeter?.let { fmt(it) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (perimeter != null) p.accent else p.secondaryText) })
+            PanelDivider(16.dp)
+            ListRow("Area", subtitle = "Of the floor inside the shape", trailing = { Text(area?.let { fmtArea(it) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (area != null) p.accent else p.secondaryText) })
+        } else {
+            val base = points.firstOrNull()
+            ListRow("Distance to it", trailing = { Text(base?.let { fmt(hypot(it.east, it.north)) } ?: "Add the base point", style = MaterialTheme.typography.titleMedium, color = if (base != null) p.accent else p.secondaryText) })
+            PanelDivider(16.dp)
+            ListRow("Its height", trailing = { Text(topHeight?.let { fmt(it) } ?: if (base == null) "-" else "Measure the top", style = MaterialTheme.typography.titleMedium, color = if (topHeight != null) p.accent else p.secondaryText) })
+        }
         PanelDivider(16.dp)
-        ListRow("Its height", trailing = { Text(objHeight?.let { len(it) } ?: if (distance == null) "-" else "Mark the top", style = MaterialTheme.typography.titleMedium, color = if (objHeight != null) p.accent else p.secondaryText) })
-        PanelDivider(16.dp)
-        ListRow("Camera angle", subtitle = if (shaky) "Hold the phone steadier for an exact mark" else null, trailing = { Text(fromDown?.let { "%.1f° from straight down".format(it) } ?: "-", color = if (shaky) Color(0xFFD9822B) else p.secondaryText) })
+        val steady = shaky.size > 4 && (shaky.max() - shaky.min()) > .25f
+        ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "Usually within about 3 to 5 percent of the distance when your phone's height is right and the floor is level. The further away, the less exact", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
     }
-    Panel(title = "Your phone's height", footer = "Measure from the floor to the phone as you hold it (about your eye level less ${if (metric) "10 cm" else "4 in"}). The answers are only as good as this number, and assume the floor is level.") {
-        OutlinedTextField(heightText, { v -> heightText = v.filter { it.isDigit() || it == '.' }; prefs(context).edit().putString("eye", heightText).apply(); distance = null; objHeight = null },
+    Panel(title = "Your phone's height", footer = "Measure from the floor to the phone as you hold it (about your eye level less ${if (metric) "10 cm" else "4 in"}). Every distance depends on this number, and it assumes the floor is level. Keep the phone at the same height while you measure.") {
+        OutlinedTextField(heightText, { v -> heightText = v.filter { it.isDigit() || it == '.' }; prefs(context).edit().putString("eye", heightText).apply(); points.clear(); closed = false; topHeight = null },
             Modifier.fillMaxWidth().padding(12.dp), label = { Text(if (metric) "Height in centimetres" else "Height in inches") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     }
-    if (distance != null) WButton("Start again", { distance = null; objHeight = null }, Modifier.fillMaxWidth(), kind = ButtonKind.Plain)
 }
 
 /* ------------------------------------------------ compass ------------------------------------------------ */

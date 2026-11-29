@@ -1,5 +1,13 @@
 # Abacus changelog
 
+## v0.10.0
+
+- The camera ruler is rebuilt. Aim at the floor and tap Add point (or tap the picture): each point stays put on the floor as you move, lines are drawn between them with each length written on it, and a dashed line follows the cross from your last point so you see where the next one will land. Add as many points as you like to measure a path or a room
+- Close the shape (or come back to the first point) to get its perimeter and area. Undo takes back the last point, Start again clears everything
+- Height of something: mark where it meets the floor, then aim at its top
+- It reads the camera's own field of view and the phone's motion sensors, tells you when your hand is shaky and how accurate to expect (about 3 to 5 percent when the phone's height is right)
+- Thermal camera: phone cameras cannot see heat, so there is no honest thermal view without a heat sensor. On a phone that shares an infrared sensor the point-at-something panel reads the spot you aim at; Abacus will not draw a made-up thermal picture
+
 ## v0.9.0
 
 - The sound meter now measures properly: it uses the A-weighted scale a real sound level meter uses, a steady 1 second average, with the loudest and quietest moments and typical examples next to the number (a quiet room, a conversation, traffic). A note says phone microphones are not calibrated, so treat it as close, not exact
