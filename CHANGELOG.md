@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.10.5
+
+- Camera ruler: Make it exact. Measure anything whose real length you know, type that length, and Abacus corrects every later measurement (remove it any time). This fixes the common case where the phone height you typed was a little off
+
 ## v0.10.4
 
 - Level now notices how the phone is held: standing up in Surface mode (which would read a meaningless 85°) it says so and offers Edge, and lying flat in Edge mode it offers Surface

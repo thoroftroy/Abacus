@@ -373,7 +373,10 @@ private fun CameraRuler() {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     val metric = !java.util.Locale.getDefault().country.let { it == "US" || it == "LR" || it == "MM" }
     var heightText by rememberSaveable { mutableStateOf(prefs(context).getString("eye", null) ?: if (metric) "150" else "59") }
-    val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f }
+    // A correction learned from measuring something of known length: every distance scales with the phone's height, so it scales that.
+    var calib by remember { mutableFloatStateOf(prefs(context).getFloat("camScale", 1f)) }
+    var knownText by rememberSaveable { mutableStateOf("") }
+    val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f } * calib
     val (tanW, tanH) = remember { cameraHalfTangents(context) }
     // The game rotation vector ignores the magnetometer, so points stay put on the floor instead of swimming near metal and wiring.
     val rotType = if (hasSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)) Sensor.TYPE_GAME_ROTATION_VECTOR else Sensor.TYPE_ROTATION_VECTOR
@@ -539,7 +542,18 @@ private fun CameraRuler() {
         }
         PanelDivider(16.dp)
         val steady = shaky.size > 4 && (shaky.max() - shaky.min()) > .25f
-        ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "Usually within about 3 to 5 percent of the distance when your phone's height is right and the floor is level. The further away, the less exact", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
+        ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "About 3 to 5 percent when the height is right", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
+    }
+    if (mode == 0 && points.size > 1) Panel(title = "Make it exact", footer = "Measure something you know the length of (a door, a tape, a metre stick), type its real length, and Abacus corrects every later measurement. ${if (abs(calib - 1f) > .001f) "Correction now: %+.1f%%.".format((calib - 1f) * 100f) else ""}") {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(knownText, { v -> knownText = v.filter { it.isDigit() || it == '.' } }, Modifier.weight(1f), label = { Text(if (metric) "First line is really (cm)" else "First line is really (in)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            WButton("Apply", {
+                val real = (knownText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f }
+                val shown = dist(points[0], points[1])
+                if (real > 0f && shown > 0f) { calib = (calib * real / shown).coerceIn(.5f, 2f); prefs(context).edit().putFloat("camScale", calib).apply(); points.clear(); closed = false; knownText = ""; message = "Corrected. Measure again." }
+            }, kind = ButtonKind.Primary, enabled = (knownText.toFloatOrNull() ?: 0f) > 0f)
+        }
+        if (abs(calib - 1f) > .001f) WButton("Remove correction", { calib = 1f; prefs(context).edit().remove("camScale").apply(); points.clear(); closed = false }, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), kind = ButtonKind.Plain)
     }
     Panel(title = "Your phone's height", footer = "Measure from the floor to the phone as you hold it (about your eye level less ${if (metric) "10 cm" else "4 in"}). Every distance depends on this number, and it assumes the floor is level. Keep the phone at the same height while you measure.") {
         OutlinedTextField(heightText, { v -> heightText = v.filter { it.isDigit() || it == '.' }; prefs(context).edit().putString("eye", heightText).apply(); points.clear(); closed = false; topHeight = null },
