@@ -1,10 +1,15 @@
 # Abacus changelog
 
+## v0.10.1
+
+- Temperature no longer opens with a long note about what the phone can't do: one quiet line, with the readings in view
+- Camera ruler: new Distance mode, a range finder that reads how far away a spot on the floor is and holds the reading
+
 ## v0.10.0
 
 - The camera ruler is rebuilt. Aim at the floor and tap Add point (or tap the picture): each point stays put on the floor as you move, lines are drawn between them with each length written on it, and a dashed line follows the cross from your last point so you see where the next one will land. Add as many points as you like to measure a path or a room
 - Close the shape (or come back to the first point) to get its perimeter and area. Undo takes back the last point, Start again clears everything
-- Height of something: mark where it meets the floor, then aim at its top
+- Height of something: mark where it meets the floor, then aim at its top. Distance (a range finder): aim at anything on the floor and read how far away it is, and hold the reading
 - It reads the camera's own field of view and the phone's motion sensors, tells you when your hand is shaky and how accurate to expect (about 3 to 5 percent when the phone's height is right)
 - Thermal camera: phone cameras cannot see heat, so there is no honest thermal view without a heat sensor. On a phone that shares an infrared sensor the point-at-something panel reads the spot you aim at; Abacus will not draw a made-up thermal picture
 

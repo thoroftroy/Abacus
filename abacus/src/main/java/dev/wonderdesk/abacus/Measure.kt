@@ -402,6 +402,7 @@ private fun CameraRuler() {
         if (hit == null) { message = if (eyeM <= 0f) "Enter your phone's height below first." else "Aim lower, at the floor, to place a point."; return }
         message = null
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (mode == 2) { points.clear(); points.add(hit); return }
         if (mode == 1) {
             // Height mode: the first point is where the object meets the floor, the second aims at its top.
             if (points.isEmpty() || points.size >= 2) { points.clear(); topHeight = null; points.add(hit) }
@@ -417,7 +418,7 @@ private fun CameraRuler() {
     val shaky = remember { java.util.ArrayDeque<Float>() }
     SideEffect { live?.let { shaky.addLast(it.east + it.north); while (shaky.size > 12) shaky.removeFirst() } }
 
-    Segmented(listOf("Lengths and shapes", "Height of something"), mode, Modifier.fillMaxWidth()) { mode = it; points.clear(); closed = false; topHeight = null; message = null }
+    Segmented(listOf("Shapes", "Height", "Distance"), mode, Modifier.fillMaxWidth()) { mode = it; points.clear(); closed = false; topHeight = null; message = null }
     Panel {
         Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(14.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
             if (!granted) {
@@ -469,6 +470,7 @@ private fun CameraRuler() {
                 }
                 val guide = when {
                     !haveRot -> "This phone has no motion sensor for measuring."
+                    mode == 2 -> "Aim at anything on the floor and read how far away it is. Tap Hold to keep the reading"
                     mode == 1 && points.isEmpty() -> "1. Aim at the spot where the object meets the floor, then tap Add point"
                     mode == 1 && topHeight == null -> "2. Aim the cross at the top of the object, then tap Measure the top"
                     mode == 1 -> "Done. Tap Start again to measure another."
@@ -481,7 +483,9 @@ private fun CameraRuler() {
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (mode == 0) {
+        if (mode == 2) {
+            WButton("Hold this distance", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot)
+        } else if (mode == 0) {
             WButton("Add point", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot && !closed)
             WButton(if (closed) "Reopen" else "Close shape", { if (closed) closed = false else if (points.size > 2) closed = true }, Modifier.weight(1f), kind = ButtonKind.Secondary, enabled = closed || points.size > 2)
         } else {
@@ -500,7 +504,11 @@ private fun CameraRuler() {
         WButton("Start again", { points.clear(); closed = false; topHeight = null; message = null }, Modifier.weight(1f), kind = ButtonKind.Plain, enabled = points.isNotEmpty())
     }
     Panel(title = "Result") {
-        if (mode == 0) {
+        if (mode == 2) {
+            ListRow("Now", subtitle = "Along the floor to where the cross points", trailing = { Text(live?.let { fmt(hypot(it.east, it.north)) } ?: "Aim lower", style = MaterialTheme.typography.titleMedium, color = if (live != null) p.accent else p.secondaryText) })
+            PanelDivider(16.dp)
+            ListRow("Held", trailing = { Text(points.firstOrNull()?.let { fmt(hypot(it.east, it.north)) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (points.isNotEmpty()) p.accent else p.secondaryText) })
+        } else if (mode == 0) {
             ListRow("Points", trailing = { Text("${points.size}", style = MaterialTheme.typography.titleMedium, color = p.accent) })
             PanelDivider(16.dp)
             ListRow("Total length", subtitle = "Added up along the segments", trailing = { Text(if (points.size > 1) fmt(total) else "-", style = MaterialTheme.typography.titleMedium, color = if (points.size > 1) p.accent else p.secondaryText) })
@@ -738,14 +746,8 @@ private fun PointThermometer(sensor: Sensor?, reading: Float?, t: (Float) -> Str
     val p = wonderPalette()
     val context = LocalContext.current
     if (sensor == null) {
-        Panel(title = "Point at something") {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("This phone has no infrared heat sensor that apps can use, so it can't read the temperature of things you point it at.", color = p.text)
-                Text("The camera can't do it either: phone cameras filter out heat light, so any app that shows a temperature through the camera is guessing. " +
-                    "A few phones have a real heat sensor next to the camera (Google's Pixel 8 Pro and 9 Pro). On a phone that shares one with apps, this screen shows the camera with a crosshair and reads the spot you aim at.",
-                    style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
-            }
-        }
+        // One quiet line: the readings below are what this phone can really do, so they stay in view.
+        Hint("Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
         return
     }
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
