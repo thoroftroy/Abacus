@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.10.3
+
+- Temperature on phones with an infrared thermometer (Pixel Pro models): Android only lets the maker's own Thermometer app read that sensor, so Abacus now offers a button that opens it, and asks for the sensor in case your phone ever allows it (the point-at-something view then appears by itself)
+
 ## v0.10.2
 
 - Temperature no longer waits forever: it listens to the phone's thermometers for up to 6 seconds with a visible progress line, then says plainly which ones don't report and what the big number is (the air outside where you are, or the phone's own battery), with a spinner while the weather is looked up

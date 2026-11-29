@@ -598,7 +598,7 @@ private fun Compass() {
 /** Every sensor on this phone that reports a temperature: the standard air sensor plus any maker's own (an infrared thermometer, a skin or case sensor). */
 private fun heatSensors(sm: SensorManager): List<Sensor> = sm.getSensorList(Sensor.TYPE_ALL).filter { s ->
     val n = (s.name + " " + s.stringType + " " + s.vendor).lowercase()
-    s.type == Sensor.TYPE_AMBIENT_TEMPERATURE || ("temp" in n || "therm" in n) && "compensat" !in n && "uncal" !in n
+    s.type == Sensor.TYPE_AMBIENT_TEMPERATURE || ("temp" in n || "therm" in n || "infrared" in n) && "compensat" !in n && "uncal" !in n
 }.distinctBy { it.name + it.type }
 
 private fun heatSensorLabel(s: Sensor): String {
@@ -765,8 +765,20 @@ private fun PointThermometer(sensor: Sensor?, reading: Float?, t: (Float) -> Str
     val p = wonderPalette()
     val context = LocalContext.current
     if (sensor == null) {
-        // One quiet line: the readings below are what this phone can really do, so they stay in view.
-        Hint("Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
+        // Some phones (Pixel Pro models) have an infrared thermometer that only the maker's own app may read: offer to open that app.
+        val pm = context.packageManager
+        val maker = remember {
+            runCatching {
+                pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                    .firstOrNull { it.loadLabel(pm).toString().contains("thermometer", true) && it.activityInfo.packageName != context.packageName }
+            }.getOrNull()
+        }
+        if (maker != null) {
+            Panel(title = "Point at something") {
+                ListRow("Open ${maker.loadLabel(pm)}", subtitle = "This phone has an infrared thermometer, but Android only lets the maker's own app read it, so Abacus can't show it here. This opens that app", icon = WonderIcons.Thermostat,
+                    onClick = { runCatching { context.startActivity(pm.getLaunchIntentForPackage(maker.activityInfo.packageName)) } })
+            }
+        } else Hint("Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
         return
     }
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
