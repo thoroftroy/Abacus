@@ -90,10 +90,16 @@ object Piecewise {
 
     private fun pretty(cond: String) = cond.ifBlank { "otherwise" }.replace("<=", " ≤ ").replace(">=", " ≥ ").replace("!=", " ≠ ").replace("<", " < ").replace(">", " > ").replace("  ", " ").replace(Regex("\\s*=\\s*"), " = ").replace("≤ =", "≤").trim()
 
+    /** The simplified formula, unless simplifying turns it into long decimals: then the formula as it was written. */
+    private fun readable(expr: String): String {
+        val simple = runCatching { Simplify.pretty(MathParser.expression(expr)) }.getOrNull() ?: return expr
+        return if (Regex("\\d\\.\\d{5,}").containsMatchIn(simple)) expr.replace("*", "·").replace(Regex("\\s+"), " ") else simple
+    }
+
     fun run(line: String, degrees: Boolean): SmartResult {
         val pieces = parse(line, degrees)
         val f = function(pieces)
-        val shown = pieces.map { Simplify.pretty(MathParser.expression(it.expr)) to pretty(it.cond) }
+        val shown = pieces.map { readable(it.expr) to pretty(it.cond) }
         val answer = shown.joinToString("   ") { (e, c) -> "$e  if $c" }
         // Values at the edges and a few points between, so the jumps are easy to see.
         val edges = pieces.flatMap { p -> Regex("-?\\d+(?:\\.\\d+)?").findAll(p.cond).map { it.value.toDouble() }.toList() }.distinct().sorted()

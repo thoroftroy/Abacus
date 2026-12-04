@@ -423,6 +423,11 @@ private fun CameraRuler() {
     var message by remember { mutableStateOf<String?>(null) }
     fun fmt(m: Float) = if (metric) (if (m < 1f) "%.0f cm".format(m * 100) else if (m < 10f) "%.2f m".format(m) else "%.1f m".format(m)) else { val inch = m / .0254f; if (inch < 12f) "%.1f in".format(inch) else "%d ft %d in".format((inch / 12).toInt(), (inch % 12).roundToInt()) }
     fun fmtArea(a: Float) = if (metric) "%.2f m²".format(a) else "%.1f ft²".format(a * 10.7639f)
+    /** A measurement with its likely error, or a plain refusal when the error swamps it. */
+    fun est(v: Float, err: Float) = if (RulerMath.unreliable(v, err)) "Can't measure reliably" else "≈ ${fmt(v)} ± ${fmt(err)}"
+    var topErr by remember { mutableStateOf<Float?>(null) }
+    // What the ruler used at each tap, to compare against a tape when something measures wrong.
+    val tapLog = remember { mutableStateListOf<String>() }
 
     /** Where the ray through screen position (u, v) in [-1, 1] (right, up) meets the floor, or null when it points above it. */
     fun floorHit(u: Float, v: Float): FloorPoint? {
@@ -452,10 +457,16 @@ private fun CameraRuler() {
         if (hit == null) { message = if (eyeM <= 0f) "Enter your phone's height below first." else "Too far to measure: tilt the phone down more, at the floor, to place a point."; return }
         message = null
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val lookDeg = Math.toDegrees(asin(matrix[8].coerceIn(-1f, 1f).toDouble()))
+        val d = hypot(hit.east, hit.north)
+        tapLog += "tap u=%.2f v=%.2f fov=%.1fx%.1f deg aimed=%.1f deg down height=%.3f m (typed x correction %.3f) sensor=%s -> %.3f m away ±%.3f".format(
+            u, v, Math.toDegrees(atan(tanW.toDouble())) * 2, Math.toDegrees(atan(tanH.toDouble())) * 2, lookDeg, eyeM, calib,
+            if (rotType == Sensor.TYPE_GAME_ROTATION_VECTOR) "game" else "rotation", d, RulerMath.pointError(eyeM, d))
+        if (tapLog.size > 60) tapLog.removeAt(0)
         if (mode == 2) { points.clear(); points.add(hit); return }
         if (mode == 1) {
             // Height mode: the first point is where the object meets the floor, the second aims at its top.
-            if (points.isEmpty() || points.size >= 2) { points.clear(); topHeight = null; points.add(hit) }
+            if (points.isEmpty() || points.size >= 2) { points.clear(); topHeight = null; topErr = null; points.add(hit) }
             return
         }
         if (points.size > 2 && dist(hit, points.first()) < .08f) { closed = true; return }
@@ -547,6 +558,7 @@ private fun CameraRuler() {
                 val wx = matrix[0] * 0 + matrix[1] * 0 + matrix[2] * -1f; val wy = matrix[3] * 0 + matrix[4] * 0 + matrix[5] * -1f; val wz = matrix[8] * -1f
                 val elev = atan2(wz, hypot(wx, wy))
                 topHeight = (eyeM + hypot(base.east, base.north) * tan(elev)).coerceAtLeast(0f)
+                topErr = RulerMath.heightError(eyeM, hypot(base.east, base.north), elev)
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }, Modifier.weight(1f), kind = if (points.isNotEmpty()) ButtonKind.Primary else ButtonKind.Secondary, enabled = granted && points.isNotEmpty())
         }
@@ -557,22 +569,23 @@ private fun CameraRuler() {
     }
     Panel(title = "Result") {
         if (mode == 2) {
-            ListRow("Now", subtitle = "Along the floor to where the cross points", trailing = { Text(live?.let { fmt(hypot(it.east, it.north)) } ?: "Aim lower", style = MaterialTheme.typography.titleMedium, color = if (live != null) p.accent else p.secondaryText) })
+            ListRow("Now", subtitle = "Along the floor to where the cross points", trailing = { Text(live?.let { val d = hypot(it.east, it.north); est(d, RulerMath.pointError(eyeM, d)) } ?: "Aim lower", style = MaterialTheme.typography.titleMedium, color = if (live != null) p.accent else p.secondaryText) })
             PanelDivider(16.dp)
-            ListRow("Held", trailing = { Text(points.firstOrNull()?.let { fmt(hypot(it.east, it.north)) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (points.isNotEmpty()) p.accent else p.secondaryText) })
+            ListRow("Held", trailing = { Text(points.firstOrNull()?.let { val d = hypot(it.east, it.north); est(d, RulerMath.pointError(eyeM, d)) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (points.isNotEmpty()) p.accent else p.secondaryText) })
         } else if (mode == 0) {
             ListRow("Points", trailing = { Text("${points.size}", style = MaterialTheme.typography.titleMedium, color = p.accent) })
             PanelDivider(16.dp)
-            ListRow("Total length", subtitle = "Added up along the segments", trailing = { Text(if (points.size > 1) fmt(total) else "-", style = MaterialTheme.typography.titleMedium, color = if (points.size > 1) p.accent else p.secondaryText) })
+            val reach = points.map { hypot(it.east, it.north) }
+            ListRow("Total length", subtitle = "Added up along the segments", trailing = { Text(if (points.size > 1) est(total, RulerMath.lengthError(eyeM, total, reach)) else "-", style = MaterialTheme.typography.titleMedium, color = if (points.size > 1) p.accent else p.secondaryText) })
             PanelDivider(16.dp)
-            ListRow("Perimeter", subtitle = "When the shape is closed", trailing = { Text(perimeter?.let { fmt(it) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (perimeter != null) p.accent else p.secondaryText) })
+            ListRow("Perimeter", subtitle = "When the shape is closed", trailing = { Text(perimeter?.let { est(it, RulerMath.lengthError(eyeM, it, reach)) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (perimeter != null) p.accent else p.secondaryText) })
             PanelDivider(16.dp)
-            ListRow("Area", subtitle = "Of the floor inside the shape", trailing = { Text(area?.let { fmtArea(it) } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (area != null) p.accent else p.secondaryText) })
+            ListRow("Area", subtitle = "Of the floor inside the shape", trailing = { Text(area?.let { a -> val rel = 2f * RulerMath.lengthError(eyeM, perimeter ?: 0f, reach) / (perimeter ?: 1f); if (rel > RulerMath.MAX_REL * 2f) "Can't measure reliably" else "≈ ${fmtArea(a)} ± ${(rel * 100).roundToInt()}%" } ?: "-", style = MaterialTheme.typography.titleMedium, color = if (area != null) p.accent else p.secondaryText) })
         } else {
             val base = points.firstOrNull()
-            ListRow("Distance to it", trailing = { Text(base?.let { fmt(hypot(it.east, it.north)) } ?: "Add the base point", style = MaterialTheme.typography.titleMedium, color = if (base != null) p.accent else p.secondaryText) })
+            ListRow("Distance to it", trailing = { Text(base?.let { val d = hypot(it.east, it.north); est(d, RulerMath.pointError(eyeM, d)) } ?: "Add the base point", style = MaterialTheme.typography.titleMedium, color = if (base != null) p.accent else p.secondaryText) })
             PanelDivider(16.dp)
-            ListRow("Its height", trailing = { Text(topHeight?.let { fmt(it) } ?: if (base == null) "-" else "Measure the top", style = MaterialTheme.typography.titleMedium, color = if (topHeight != null) p.accent else p.secondaryText) })
+            ListRow("Its height", trailing = { Text(topHeight?.let { est(it, topErr ?: 0f) } ?: if (base == null) "-" else "Measure the top", style = MaterialTheme.typography.titleMedium, color = if (topHeight != null) p.accent else p.secondaryText) })
         }
         PanelDivider(16.dp)
         val look = Math.toDegrees(asin(matrix[8].coerceIn(-1f, 1f).toDouble())).toFloat()
@@ -580,7 +593,15 @@ private fun CameraRuler() {
             trailing = { Text(if (look in 20f..75f) "Good angle" else "Aim lower", color = if (look in 20f..75f) p.secondaryText else Color(0xFFD9822B)) })
         PanelDivider(16.dp)
         val steady = shaky.size > 4 && (shaky.max() - shaky.min()) > .25f
-        ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "About 3 to 5 percent when the height is right", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
+        if (tapLog.isNotEmpty()) {
+            ListRow("Copy measurement details", subtitle = "What the ruler used at each of the last ${tapLog.size} taps, to compare with a tape", chevron = true, onClick = {
+                val text = "Abacus camera ruler, ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}\n" + tapLog.joinToString("\n")
+                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Ruler details", text))
+                message = "Copied the details of ${tapLog.size} taps"
+            })
+            PanelDivider(16.dp)
+        }
+        ListRow("Accuracy", subtitle = if (steady) "Hold the phone steadier for an exact point" else "Every result is an estimate: ± allows for about 1° of tilt error and ${if (metric) "3 cm" else "1 in"} in your height. Points near the horizon get much less certain, so aim steeply down. Check it against a tape once and use Make it exact", trailing = { Text(if (steady) "Shaky" else "Steady", color = if (steady) Color(0xFFD9822B) else p.secondaryText) })
     }
     if (mode == 0 && points.size > 1) Panel(title = "Make it exact", footer = "Measure something you know the length of (a door, a tape, a metre stick), type its real length, and Abacus corrects every later measurement. ${if (abs(calib - 1f) > .001f) "Correction now: %+.1f%%.".format((calib - 1f) * 100f) else ""}") {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

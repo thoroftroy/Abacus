@@ -57,4 +57,29 @@ P(x)=
         assertEquals(4.0, f(2.0), 1e-9)
         assertEquals(3.0, f(-3.0), 1e-9)
     }
+
+    /** The exact one-line text from the owner's request (checklist H1). */
+    private val exact = """\[\boxed{P(x)=\begin{cases}0 & x<0.25\\ 1 & 0.25\le x\le1\\ \lfloor1+499((x-1)/98)^2\rfloor & x>1\end{cases}}\]"""
+
+    @Test fun exact_request_text() {
+        val s = Smart.normalize(exact)
+        assertTrue(s, Piecewise.isPiecewise(s))
+        val f = Piecewise.function(Piecewise.parse(s, false))
+        assertEquals(0.0, f(-1.0), 0.0)
+        assertEquals(0.0, f(0.2499), 0.0)
+        assertEquals(1.0, f(0.25), 0.0)       // boundary belongs to the middle piece
+        assertEquals(1.0, f(1.0), 0.0)        // and so does 1
+        assertEquals(1.0, f(1.0001), 0.0)     // floor(1 + tiny) = 1, so no jump at 1
+        assertEquals(500.0, f(99.0), 0.0)
+        assertEquals(Math.floor(1 + 499 * Math.pow(49.0 / 98, 2.0)), f(50.0), 0.0)
+        val r = Smart.run(exact, Task.Auto, false)
+        assertEquals(Task.Graph, r.task)
+        assertTrue(r.details.joinToString(), r.details.any { "f(1/4) = 1" in it })
+        assertFalse(r.answer, Regex("\\d\\.\\d{5,}").containsMatchIn(r.answer))
+    }
+
+    @Test fun broken_cases_give_a_clear_error() {
+        val e = runCatching { Piecewise.parse(Smart.normalize("""\begin{cases} & x<0 \\ 1 & x>=0 \end{cases}"""), false) }.exceptionOrNull()
+        assertTrue("$e", e is MathError)
+    }
 }

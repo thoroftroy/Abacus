@@ -34,7 +34,9 @@ fun ToolsTab() {
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Segmented(listOf("Measure", "Calculate"), group, Modifier.fillMaxWidth()) { group = it; prefs.edit().putInt("toolGroup", it).apply() }
         if (group == 0) {
-            Row(Modifier.scrollRow(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // All the measuring tools at once, wrapping onto more lines, so none hide off the edge of the screen.
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 MEASURE_TOOLS.forEachIndexed { i, n -> Chip(n, measure == i, { measure = i; prefs.edit().putInt("measureTool", i).apply() }) }
             }
             key(measure) { MeasureTool(measure) }

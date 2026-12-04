@@ -1,5 +1,12 @@
 # Abacus changelog
 
+## v0.11.0
+
+- **The camera ruler shows how sure it is.** Every distance, length, area and height now reads like ≈ 1.24 m ± 4 cm, worked out from where you aim (a degree of tilt matters far more near the horizon) and the height you hold the phone at. When the error would swamp the number it says Can't measure reliably instead of showing an exact-looking figure. The old "about 3 to 5 percent" claim is gone
+- Copy measurement details: what the ruler used at each tap (lens field of view, aim angle, height, correction, sensor) so a wrong measurement can be checked against a tape
+- All ten measuring tools now show at once, wrapping onto a second line, instead of half of them hiding off the side of the screen
+- Piecewise functions keep the formula as you wrote it (floor(1 + 499((x-1)/98)^2)) instead of expanding it into long decimals
+
 ## v0.10.6
 
 - Temperature: a phone whose infrared sensor is locked to the maker's app, or lists one that never reports, no longer sits on "Aim and wait" forever. After a few seconds it says exactly what is going on (and why) and offers to open the maker's thermometer app; the sensor list shows "Maker's app only" or "No reading"
