@@ -35,4 +35,12 @@ class RulerMathTest {
         assertTrue("$e", e >= RulerMath.HEIGHT_ERR)
         assertTrue("$e", e < 0.3f)
     }
+
+    /** The calibration screen refuses a reference whose error is over 10% of its length; its advice must pass that gate. */
+    @Test fun advised_calibration_reference_passes_and_paper_does_not() {
+        val tape = RulerMath.lengthError(h, 1f, listOf(0.3f, 1.3f))
+        assertTrue("tape ${tape}", tape / 1f < 0.1f)
+        val paper = RulerMath.lengthError(h, 0.3f, listOf(0.5f, 0.8f))
+        assertTrue("paper ${paper}", paper / 0.3f > 0.1f)
+    }
 }

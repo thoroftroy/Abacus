@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.11.1
+
+- **The camera ruler calibrates before it measures.** Every phone's lens and motion sensor differ a little, and the ruler could be off by a lot until checked, so it now asks once for a length you know: lay a tape measure (at least 1 metre or 3 feet) on the floor from your feet, aim at each end and type its real length. It refuses a reference that is too short, too far away or more than twice off, and tells you why. The calibration is kept, shows when and against what it was made, and Calibrate again redoes it
+
 ## v0.11.0
 
 - **The camera ruler shows how sure it is.** Every distance, length, area and height now reads like ≈ 1.24 m ± 4 cm, worked out from where you aim (a degree of tilt matters far more near the horizon) and the height you hold the phone at. When the error would swamp the number it says Can't measure reliably instead of showing an exact-looking figure. The old "about 3 to 5 percent" claim is gone
