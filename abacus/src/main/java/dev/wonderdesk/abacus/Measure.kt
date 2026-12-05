@@ -821,7 +821,12 @@ private fun Temperature() {
     val history = rememberHistory(main, 90)
     Segmented(listOf("°C", "°F"), if (fahrenheit) 1 else 0, Modifier.fillMaxWidth()) { fahrenheit = it == 1; prefs(context).edit().putBoolean("fahrenheit", fahrenheit).apply() }
     val infrared = sensors.firstOrNull { heatSensorLabel(it).startsWith("Infrared") }
-    PointThermometer(infrared, infrared?.let { readings[it.name] }, infrared?.let { sensorLocked(context, it) } ?: false, gaveUp, ::t)
+    val irReading = infrared?.let { readings[it.name] }
+    val irLocked = infrared?.let { sensorLocked(context, it) } ?: false
+    // Abacus's own readings come first. Only a point-and-read sensor that really gives Abacus numbers goes at the top;
+    // a sensor kept for the maker's app (Pixel Pro) is mentioned at the bottom instead of leading the screen.
+    val irWorks = infrared != null && (irReading != null || (!irLocked && !gaveUp))
+    if (irWorks) PointThermometer(infrared, irReading, irLocked, gaveUp, ::t)
     Panel {
         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // A thermometer drawing whose red column follows the reading (from -10 to 50 °C).
@@ -876,6 +881,7 @@ private fun Temperature() {
                 color = if (thermal <= PowerManager.THERMAL_STATUS_LIGHT) Color(0xFF2EAE4E) else Color(0xFFE5483C))
         })
     }
+    if (!irWorks) PointThermometer(infrared, irReading, irLocked, gaveUp, ::t)
 }
 
 /**
@@ -898,8 +904,8 @@ private fun PointThermometer(sensor: Sensor?, reading: Float?, locked: Boolean, 
             }.getOrNull()
         }
         if (maker != null) {
-            Panel(title = "Point at something") {
-                ListRow("Open ${maker.loadLabel(pm)}", subtitle = "This phone has an infrared thermometer, but ${if (silent) "it gives Abacus no readings (Android keeps it for the maker's own app)" else "Android only lets the maker's own app read it"}, so Abacus can't show it here. This opens that app", icon = WonderIcons.Thermostat,
+            Panel(title = "Reading the temperature of a thing") {
+                ListRow("Optional: open ${maker.loadLabel(pm)}", subtitle = "Everything above is measured by Abacus. The infrared sensor for pointing at an object is locked by Android to ${maker.loadLabel(pm)}: no other app can read it, so for that one thing this opens it", icon = WonderIcons.Thermostat,
                     onClick = { runCatching { context.startActivity(pm.getLaunchIntentForPackage(maker.activityInfo.packageName)) } })
             }
         } else Hint(if (silent) "This phone lists an infrared heat sensor (${sensor!!.name}) but it gives apps no readings, and no thermometer app was found to open instead." else "Pointing at things to read their temperature needs an infrared heat sensor, which this phone doesn't share with apps. Camera thermometers that claim to do it are guessing.")
