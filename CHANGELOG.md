@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.11.3
+
+- Double-tap a word in any text box to select it, like everywhere else on the phone. Before, a double tap only moved the cursor
+
 ## v0.11.2
 
 - **The thermometer leads with its own readings.** On phones whose infrared point-and-read sensor is locked by Android to the maker's thermometer app (Pixel Pro), Abacus no longer opens with a panel pointing you to that app. The air, outside weather, battery and heat level it measures itself come first, and the other app is a small optional link at the bottom that says plainly why
