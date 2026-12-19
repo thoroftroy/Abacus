@@ -405,6 +405,8 @@ private fun CameraRuler() {
     var calibrated by remember { mutableStateOf(prefs(context).getBoolean("camCalibrated", false)) }
     var calibrating by rememberSaveable { mutableStateOf(false) }
     val needCal = !calibrated || calibrating
+    // The calibration is walked through one step at a time: 0 height, 1 lay the length down; then the points decide (2, 3, 4).
+    var calStep by rememberSaveable { mutableIntStateOf(0) }
     val eyeM = (heightText.toFloatOrNull() ?: 0f).let { if (metric) it / 100f else it * .0254f } * calib
     // Starts from the camera's specs, then follows what the live preview reports (zoom, crop, which lens).
     var fov by remember { mutableStateOf(cameraHalfTangents(context)) }
@@ -487,13 +489,45 @@ private fun CameraRuler() {
     val shaky = remember { java.util.ArrayDeque<Float>() }
     SideEffect { live?.let { shaky.addLast(it.east + it.north); while (shaky.size > 12) shaky.removeFirst() } }
 
-    LaunchedEffect(needCal) { if (needCal) { mode = 0; points.clear(); closed = false; topHeight = null } }
-    if (needCal) Panel(title = if (calibrated) "Calibrate again" else "Calibrate before measuring", footer = "The camera ruler works out distances from the angle the phone is tilted and the height you hold it at. Every phone's lens and motion sensor are a little different, so until it has been checked against a real length its numbers can be off by a lot. Calibrating takes a minute and is kept for next time.") {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("1. Type the height you hold the phone at, below.", style = MaterialTheme.typography.bodyMedium)
-            Text("2. Lay something at least ${if (metric) "1 metre" else "3 feet"} long that you know the length of flat on the floor, starting just in front of your feet and pointing away from you: a tape measure pulled out works best, or a rug or door mat.", style = MaterialTheme.typography.bodyMedium)
-            Text("3. Aim the cross at one end and tap Add point, then at the other end and tap Add point.", style = MaterialTheme.typography.bodyMedium)
-            Text("4. Type its real length and tap Save.", style = MaterialTheme.typography.bodyMedium)
+    LaunchedEffect(needCal) { if (needCal) { calStep = 0; mode = 0; points.clear(); closed = false; topHeight = null } }
+    if (needCal) {
+        val step = if (calStep < 2) calStep else 2 + points.size.coerceAtMost(2)
+        val unitLong = if (metric) "1 metre" else "3 feet"
+        Panel(title = (if (calibrated) "Calibrate again" else "Calibrate before measuring") + ": step ${step + 1} of 5",
+            footer = if (step == 0) "Every phone's lens and motion sensor are a little different, so the ruler is checked against a real length once. It takes a minute and is kept for next time." else null) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LinearProgressIndicator(progress = { (step + 1) / 5f }, Modifier.fillMaxWidth())
+                when (step) {
+                    0 -> {
+                        Text("Type the height you hold the phone at", style = MaterialTheme.typography.titleMedium)
+                        Text("Measure from the floor to the phone as you hold it (about your eye level less ${if (metric) "10 cm" else "4 in"}).", style = MaterialTheme.typography.bodyMedium)
+                        OutlinedTextField(heightText, { v -> heightText = v.filter { it.isDigit() || it == '.' }; prefs(context).edit().putString("eye", heightText).apply(); points.clear(); closed = false; topHeight = null },
+                            Modifier.fillMaxWidth(), label = { Text(if (metric) "Height in centimetres" else "Height in inches") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                    }
+                    1 -> {
+                        Text("Lay something of known length on the floor", style = MaterialTheme.typography.titleMedium)
+                        Text("At least $unitLong long, flat on the floor, starting just in front of your feet and pointing away from you. A tape measure pulled out works best; a rug or door mat does too.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    2 -> {
+                        Text("Aim at one end", style = MaterialTheme.typography.titleMedium)
+                        Text("Hold the phone at the height you typed, put the cross on the near end of it, and tap Add point.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    3 -> {
+                        Text("Now aim at the other end", style = MaterialTheme.typography.titleMedium)
+                        Text("Put the cross on the far end and tap Add point again.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    else -> {
+                        Text("Type its real length", style = MaterialTheme.typography.titleMedium)
+                        Text("Enter the length you know it to be, below, and tap Save.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (step in 1..2) WButton("Back", { calStep = step - 1 }, Modifier.weight(1f), kind = ButtonKind.Secondary)
+                    if (step >= 3) WButton("Start the steps again", { points.clear(); calStep = 2 }, Modifier.weight(1f), kind = ButtonKind.Secondary)
+                    if (step <= 1) WButton("Next", { calStep = step + 1 }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = step == 1 || (heightText.toFloatOrNull() ?: 0f) > 0f)
+                    if (calibrated && step <= 2) WButton("Cancel", { calibrating = false; points.clear(); message = null }, Modifier.weight(1f), kind = ButtonKind.Plain)
+                }
+            }
         }
     } else Segmented(listOf("Shapes", "Height", "Distance"), mode, Modifier.fillMaxWidth()) { mode = it; points.clear(); closed = false; topHeight = null; message = null }
     Panel {
@@ -547,6 +581,7 @@ private fun CameraRuler() {
                 }
                 val guide = when {
                     !haveRot -> "This phone has no motion sensor for measuring."
+                    needCal && calStep < 2 -> "Follow the steps above first"
                     needCal && points.isEmpty() -> "Calibrating: aim at one end of the known length and tap Add point"
                     needCal && points.size == 1 -> "Now aim at the other end and tap Add point"
                     needCal -> "Type its real length below and tap Save"
@@ -564,8 +599,7 @@ private fun CameraRuler() {
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (needCal) {
-            WButton("Add point", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot && points.size < 2)
-            if (calibrated) WButton("Cancel", { calibrating = false; points.clear(); message = null }, Modifier.weight(1f), kind = ButtonKind.Secondary)
+            WButton("Add point", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot && points.size < 2 && calStep >= 2)
         } else if (mode == 2) {
             WButton("Hold this distance", { addPoint(0f, 0f) }, Modifier.weight(1f), kind = ButtonKind.Primary, enabled = granted && haveRot)
         } else if (mode == 0) {
@@ -587,7 +621,7 @@ private fun CameraRuler() {
         WButton("Undo", { if (closed) closed = false else if (points.isNotEmpty()) points.removeAt(points.lastIndex); topHeight = null }, Modifier.weight(1f), kind = ButtonKind.Plain, enabled = points.isNotEmpty())
         WButton("Start again", { points.clear(); closed = false; topHeight = null; message = null }, Modifier.weight(1f), kind = ButtonKind.Plain, enabled = points.isNotEmpty())
     }
-    if (needCal) Panel(title = "Its real length", footer = "Nothing is measured until this is saved.") {
+    if (needCal) { if (calStep >= 2 && points.size == 2) Panel(title = "Its real length", footer = "Nothing is measured until this is saved.") {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(knownText, { v -> knownText = v.filter { it.isDigit() || it == '.' } }, Modifier.weight(1f), label = { Text(if (metric) "Real length (cm)" else "Real length (in)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             WButton("Save", {
@@ -611,7 +645,7 @@ private fun CameraRuler() {
             }, kind = ButtonKind.Primary, enabled = points.size == 2 && (knownText.toFloatOrNull() ?: 0f) > 0f)
         }
         if (points.size == 2) Text("The ruler read ${fmt(dist(points[0], points[1]))}.", Modifier.padding(start = 16.dp, bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
-    } else Panel(title = "Result") {
+    } } else Panel(title = "Result") {
         if (mode == 2) {
             ListRow("Now", subtitle = "Along the floor to where the cross points", trailing = { Text(live?.let { val d = hypot(it.east, it.north); est(d, RulerMath.pointError(eyeM, d)) } ?: "Aim lower", style = MaterialTheme.typography.titleMedium, color = if (live != null) p.accent else p.secondaryText) })
             PanelDivider(16.dp)

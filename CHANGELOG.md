@@ -1,5 +1,9 @@
 # Abacus changelog
 
+## v0.11.4
+
+- **Calibrating the camera ruler goes one step at a time.** Instead of a wall of text, a progress bar and one instruction at a time: type your height, lay a known length on the floor, aim at one end, aim at the other, type its real length. Back and Cancel work at each step
+
 ## v0.11.3
 
 - Double-tap a word in any text box to select it, like everywhere else on the phone. Before, a double tap only moved the cursor
